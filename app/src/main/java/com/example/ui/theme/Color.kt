@@ -65,3 +65,8 @@ val CodeBlockHeaderBg = Color(0xFF1E293B)
 val CodeBlockText = Color(0xFFE2E8F0)
 val CodeBlockAccent = Color(0xFF5EEAD4)
 val CodeBlockMuted = Color(0xFF94A3B8)
+
+// Splash & PUPR brand tokens (sampled directly from official user attachments)
+val SplashNavy = Color(0xFF0B2E66)
+val SplashYellow = Color(0xFFFBCC28)
+val PuprNavy = Color(0xFF01008C)

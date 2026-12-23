@@ -112,6 +112,7 @@ fun PortalWebViewScreen(
   onToggleGps: (Boolean) -> Unit,
   onToggleDesktopUa: (Boolean) -> Unit,
   onToggleZoomControls: (Boolean) -> Unit,
+  waitForSplash: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -127,7 +128,6 @@ fun PortalWebViewScreen(
   var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-  var showFileChooserSheet by remember { mutableStateOf(false) }
   var waitingCameraPermissionForCapture by remember { mutableStateOf(false) }
 
   val currentConfig by rememberUpdatedState(config)
@@ -161,16 +161,6 @@ fun PortalWebViewScreen(
       deliverFileResult(null)
     }
   }
-
-  val photoPickerLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-      deliverFileResult(if (uri != null) arrayOf(uri) else null)
-    }
-
-  val documentPickerLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-      deliverFileResult(if (uri != null) arrayOf(uri) else null)
-    }
 
   val runtimePermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -224,8 +214,8 @@ fun PortalWebViewScreen(
   }
 
   var didPromptOnLaunch by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(Unit) {
-    if (!didPromptOnLaunch) {
+  LaunchedEffect(waitForSplash) {
+    if (!waitForSplash && !didPromptOnLaunch) {
       didPromptOnLaunch = true
       val missing =
         buildList {
@@ -293,7 +283,12 @@ fun PortalWebViewScreen(
             onShowFileChooser = { cb ->
               pendingFileCallback?.onReceiveValue(null)
               pendingFileCallback = cb
-              showFileChooserSheet = true
+              if (hasPermission(ctx, Manifest.permission.CAMERA)) {
+                launchCameraCapture()
+              } else {
+                waitingCameraPermissionForCapture = true
+                runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+              }
             },
           ).also { webViewRef = it }
         },
@@ -393,79 +388,6 @@ fun PortalWebViewScreen(
             }
           }
         }
-      }
-    }
-
-    if (progress in 1..99) {
-      LinearProgressIndicator(
-        progress = { progress / 100f },
-        modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
-        color = MaterialTheme.colorScheme.primary,
-      )
-    }
-  }
-
-  if (showFileChooserSheet) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-      onDismissRequest = {
-        showFileChooserSheet = false
-        deliverFileResult(null)
-      },
-      sheetState = sheetState,
-    ) {
-      Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-        Text(
-          text = "Pilih Sumber File",
-          style = MaterialTheme.typography.titleLarge,
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-        ListItem(
-          headlineContent = { Text("Ambil Foto dengan Kamera") },
-          supportingContent = { Text("Gunakan kamera perangkat secara langsung") },
-          leadingContent = {
-            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          },
-          modifier =
-            Modifier.clickable {
-                showFileChooserSheet = false
-                if (hasPermission(context, Manifest.permission.CAMERA)) {
-                  launchCameraCapture()
-                } else {
-                  waitingCameraPermissionForCapture = true
-                  runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-                }
-              }
-              .testTag("portal_chooser_camera"),
-        )
-        ListItem(
-          headlineContent = { Text("Pilih Foto / Video (Galeri)") },
-          supportingContent = { Text("Android Photo Picker tanpa izin penyimpanan") },
-          leadingContent = {
-            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-          },
-          modifier =
-            Modifier.clickable {
-                showFileChooserSheet = false
-                photoPickerLauncher.launch(
-                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
-              }
-              .testTag("portal_chooser_gallery"),
-        )
-        ListItem(
-          headlineContent = { Text("Pilih Dokumen Lain") },
-          supportingContent = { Text("PDF atau file lain dari perangkat") },
-          leadingContent = {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-          },
-          modifier =
-            Modifier.clickable {
-                showFileChooserSheet = false
-                documentPickerLauncher.launch("*/*")
-              }
-              .testTag("portal_chooser_document"),
-        )
       }
     }
   }

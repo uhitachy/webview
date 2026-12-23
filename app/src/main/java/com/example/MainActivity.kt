@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -23,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.PermissionSnapshot
 import com.example.ui.WebApkViewModel
+import com.example.ui.components.PuprSplashOverlay
 import com.example.ui.screens.PortalWebViewScreen
 import com.example.ui.screens.hasPermission
 import com.example.ui.theme.WebApkGuideTheme
@@ -47,6 +52,7 @@ private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
   val config by viewModel.config.collectAsStateWithLifecycle()
   val portalState by viewModel.portalState.collectAsStateWithLifecycle()
   val permissionSnapshot by viewModel.permissionSnapshot.collectAsStateWithLifecycle()
+  var showSplash by rememberSaveable { mutableStateOf(true) }
 
   val refreshPermissions: () -> Unit = {
     viewModel.updatePermissionSnapshot(
@@ -70,26 +76,34 @@ private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    contentWindowInsets = WindowInsets.safeDrawing,
-  ) { innerPadding ->
-    PortalWebViewScreen(
-      config = config,
-      state = portalState,
-      permissions = permissionSnapshot,
-      onPermissionsChanged = refreshPermissions,
-      onPageMetaChanged = viewModel::updatePageMeta,
-      onOpenHomeSite = viewModel::openHomeSite,
-      onOpenDiagnostic = viewModel::openDiagnosticPage,
-      onReload = viewModel::triggerReload,
-      onClearCache = viewModel::clearCacheAndReload,
-      onDismissBanner = viewModel::dismissPermissionBanner,
-      onToggleCamera = viewModel::setCameraEnabled,
-      onToggleGps = viewModel::setGpsEnabled,
-      onToggleDesktopUa = viewModel::setDesktopUserAgent,
-      onToggleZoomControls = viewModel::setZoomControlsEnabled,
-      modifier = Modifier.padding(innerPadding),
+  Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+      modifier = Modifier.fillMaxSize(),
+      contentWindowInsets = WindowInsets.safeDrawing,
+    ) { innerPadding ->
+      PortalWebViewScreen(
+        config = config,
+        state = portalState,
+        permissions = permissionSnapshot,
+        onPermissionsChanged = refreshPermissions,
+        onPageMetaChanged = viewModel::updatePageMeta,
+        onOpenHomeSite = viewModel::openHomeSite,
+        onOpenDiagnostic = viewModel::openDiagnosticPage,
+        onReload = viewModel::triggerReload,
+        onClearCache = viewModel::clearCacheAndReload,
+        onDismissBanner = viewModel::dismissPermissionBanner,
+        onToggleCamera = viewModel::setCameraEnabled,
+        onToggleGps = viewModel::setGpsEnabled,
+        onToggleDesktopUa = viewModel::setDesktopUserAgent,
+        onToggleZoomControls = viewModel::setZoomControlsEnabled,
+        waitForSplash = showSplash,
+        modifier = Modifier.padding(innerPadding),
+      )
+    }
+
+    PuprSplashOverlay(
+      visible = showSplash,
+      onFinished = { showSplash = false },
     )
   }
 }
