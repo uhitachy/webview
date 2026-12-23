@@ -1,0 +1,206 @@
+name: Build Android APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Fahfile APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Verify Android Project Structure
+        run: |
+          echo "Memeriksa struktur proyek Android..."
+          for required in "gradlew" "gradle/wrapper/gradle-wrapper.jar" "gradle/wrapper/gradle-wrapper.properties" "settings.gradle.kts" "build.gradle.kts" "app/build.gradle.kts" "app/src/main/AndroidManifest.xml"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::File wajib proyek Android tidak ditemukan: $required"
+              exit 1
+            fi
+          done
+          echo "Seluruh file struktur proyek Android (:app) tersedia."
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK Environment & Licenses
+        run: |
+          echo "Menyiapkan environment Android SDK..."
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$ANDROID_SDK_DIR" ]; then
+            echo "::error::Direktori Android SDK tidak ditemukan di $ANDROID_SDK_DIR"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+
+          # Menyetujui lisensi Android SDK melalui sdkmanager agar Gradle dapat mengunduh komponen (mis. compileSdk 37).
+          mkdir -p "$ANDROID_SDK_DIR/licenses"
+          SDKMANAGER=""
+          if [ -x "$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$ANDROID_SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Menjalankan sdkmanager --licenses..."
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" --licenses > /dev/null
+            set -o pipefail
+            echo "Lisensi Android SDK berhasil disetujui."
+          else
+            echo "::error::sdkmanager tidak ditemukan di $ANDROID_SDK_DIR/cmdline-tools."
+            exit 1
+          fi
+
+      - name: Prepare .env and Debug Keystore
+        run: |
+          echo "Memeriksa file konfigurasi yang dibutuhkan Secrets Gradle Plugin & debugConfig..."
+
+          # Diperlukan oleh plugin secrets di app/build.gradle.kts (propertiesFileName = ".env").
+          if [ ! -f ".env" ]; then
+            if [ -f ".env.example" ]; then
+              cp .env.example .env
+              echo "File .env dibuat dari .env.example (tanpa menampilkan isi rahasia)."
+            else
+              touch .env
+              echo "File .env kosong dibuat."
+            fi
+          else
+            echo "File .env sudah tersedia."
+          fi
+
+          # Diperlukan oleh signingConfigs.debugConfig di app/build.gradle.kts.
+          if [ ! -f "debug.keystore" ]; then
+            if [ -s "debug.keystore.base64" ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+              echo "debug.keystore berhasil direkonstruksi dari debug.keystore.base64."
+            else
+              echo "debug.keystore.base64 tidak tersedia; membuat debug.keystore standar dengan keytool..."
+              keytool -genkeypair \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "debug.keystore baru berhasil dibuat."
+            fi
+          else
+            echo "debug.keystore sudah tersedia."
+          fi
+
+          if [ ! -s "debug.keystore" ]; then
+            echo "::error::File debug.keystore kosong atau gagal dibuat."
+            exit 1
+          fi
+
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+          echo "Validasi debug.keystore berhasil."
+
+      - name: Make Gradlew Executable
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            echo "Izin eksekusi diberikan pada ./gradlew"
+          else
+            echo "::error::File gradlew tidak ditemukan."
+            exit 1
+          fi
+
+      - name: Build Debug APK with Gradle
+        run: |
+          echo "Memulai proses kompilasi APK Debug (:app:assembleDebug)..."
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --stacktrace \
+            -Pandroid.builder.sdkDownload=true
+
+      - name: Collect APK Files
+        run: |
+          echo "Mengumpulkan file APK hasil build..."
+          rm -rf build-apks
+          mkdir -p build-apks
+
+          APK_SOURCE_DIR="app/build/outputs/apk"
+          if [ ! -d "$APK_SOURCE_DIR" ]; then
+            echo "::error::Direktori output APK tidak ditemukan: $APK_SOURCE_DIR"
+            exit 1
+          fi
+
+          while IFS= read -r -d '' apk_file; do
+            rel_path="${apk_file#"$APK_SOURCE_DIR"/}"
+            safe_name="$(printf '%s' "$rel_path" | tr '/' '_')"
+            target_path="build-apks/$safe_name"
+            counter=1
+            while [ -e "$target_path" ]; do
+              base_no_ext="${safe_name%.apk}"
+              target_path="build-apks/${base_no_ext}_${counter}.apk"
+              counter=$((counter + 1))
+            done
+            cp -v "$apk_file" "$target_path"
+          done < <(find "$APK_SOURCE_DIR" -type f -name "*.apk" -print0)
+
+          APK_COUNT=$(find build-apks -maxdepth 1 -type f -name "*.apk" | wc -l)
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::Tidak ada file APK yang ditemukan setelah :app:assembleDebug!"
+            exit 1
+          fi
+
+          echo "Ditemukan $APK_COUNT file APK:"
+          ls -lh build-apks/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahfile-debug-apk
+          path: build-apks/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print Build Diagnostics on Failure
+        if: failure()
+        run: |
+          echo "=============================================="
+          echo "BUILD GAGAL - DETAIL DIAGNOSTIK"
+          echo "=============================================="
+          echo "Versi Java:"
+          java -version || true
+          echo "----------------------------------------------"
+          echo "Versi Gradle:"
+          if [ -x "./gradlew" ]; then
+            ./gradlew --version --no-daemon || true
+          fi
+          echo "----------------------------------------------"
+          echo "Konfigurasi SDK (path saja):"
+          echo "ANDROID_HOME=${ANDROID_HOME:-tidak diset}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-tidak diset}"
+          if [ -d "${ANDROID_HOME:-}/platforms" ]; then
+            ls -1 "${ANDROID_HOME}/platforms" || true
+          fi
+          echo "----------------------------------------------"
+          echo "Daftar File Direktori Root (tanpa menampilkan isi secret):"
+          ls -la
+          echo "----------------------------------------------"
+          echo "Daftar File app/:"
+          ls -la app/ || true
+          echo "----------------------------------------------"
+          echo "Output APK (jika ada):"
+          find app/build/outputs/apk -type f -name "*.apk" 2>/dev/null || echo "Belum ada file APK."
+          echo "=============================================="
