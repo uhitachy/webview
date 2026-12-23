@@ -1,0 +1,95 @@
+package com.example
+
+import android.Manifest
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.PermissionSnapshot
+import com.example.ui.WebApkViewModel
+import com.example.ui.screens.PortalWebViewScreen
+import com.example.ui.screens.hasPermission
+import com.example.ui.theme.WebApkGuideTheme
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      WebApkGuideTheme {
+        SoppengTengahApp()
+      }
+    }
+  }
+}
+
+@Composable
+private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  val config by viewModel.config.collectAsStateWithLifecycle()
+  val portalState by viewModel.portalState.collectAsStateWithLifecycle()
+  val permissionSnapshot by viewModel.permissionSnapshot.collectAsStateWithLifecycle()
+
+  val refreshPermissions: () -> Unit = {
+    viewModel.updatePermissionSnapshot(
+      PermissionSnapshot(
+        cameraGranted = hasPermission(context, Manifest.permission.CAMERA),
+        fineLocationGranted = hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION),
+        coarseLocationGranted = hasPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION),
+      )
+    )
+  }
+
+  LaunchedEffect(Unit) { refreshPermissions() }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        refreshPermissions()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  Scaffold(
+    modifier = Modifier.fillMaxSize(),
+    contentWindowInsets = WindowInsets.safeDrawing,
+  ) { innerPadding ->
+    PortalWebViewScreen(
+      config = config,
+      state = portalState,
+      permissions = permissionSnapshot,
+      onPermissionsChanged = refreshPermissions,
+      onPageMetaChanged = viewModel::updatePageMeta,
+      onOpenHomeSite = viewModel::openHomeSite,
+      onOpenDiagnostic = viewModel::openDiagnosticPage,
+      onReload = viewModel::triggerReload,
+      onClearCache = viewModel::clearCacheAndReload,
+      onDismissBanner = viewModel::dismissPermissionBanner,
+      onToggleCamera = viewModel::setCameraEnabled,
+      onToggleGps = viewModel::setGpsEnabled,
+      onToggleDesktopUa = viewModel::setDesktopUserAgent,
+      onToggleZoomControls = viewModel::setZoomControlsEnabled,
+      modifier = Modifier.padding(innerPadding),
+    )
+  }
+}

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Soppeng Tengah</string>
+    <string name="site_title">Soppeng Tengah</string>
+    <string name="site_subtitle">soppengtengah.puprsoppeng.web.id</string>
+    <string name="cd_back">Kembali</string>
+    <string name="cd_forward">Maju</string>
+    <string name="cd_reload">Muat ulang</string>
+    <string name="cd_copy_code">Salin kode</string>
+    <string name="cd_home">Beranda</string>
+    <string name="cd_open_settings">Buka pengaturan dan izin</string>
+    <string name="cd_clear_url">Hapus URL</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Soppeng Tengah",
+  "description": "Aplikasi WebView resmi untuk soppengtengah.puprsoppeng.web.id dengan dukungan izin Kamera dan lokasi GPS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
