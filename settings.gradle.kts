@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Soppeng Tengah"
+rootProject.name = "SI-PUPR"
 
 include(":app")

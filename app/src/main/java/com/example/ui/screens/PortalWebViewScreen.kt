@@ -2,13 +2,16 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -16,6 +19,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -40,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
@@ -67,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +91,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.R
 import com.example.model.PermissionSnapshot
@@ -116,11 +125,16 @@ fun PortalWebViewScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
 
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var progress by remember { mutableIntStateOf(0) }
   var canGoBack by remember { mutableStateOf(false) }
   var pageError by remember { mutableStateOf<String?>(null) }
+  var webViewGeneration by remember { mutableIntStateOf(0) }
+  var crashRecoveryCount by remember { mutableIntStateOf(0) }
+  var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
+  var lastAppliedConfig by remember { mutableStateOf<WebApkConfig?>(null) }
 
   // Pending WebView permission callbacks
   var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -235,67 +249,110 @@ fun PortalWebViewScreen(
     }
   }
 
+  DisposableEffect(lifecycleOwner, webViewRef) {
+    val observer = LifecycleEventObserver { _, event ->
+      val wv = webViewRef ?: return@LifecycleEventObserver
+      when (event) {
+        Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
+        Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   Box(modifier = modifier.fillMaxSize()) {
     // Full-screen WebView canvas
     Box(modifier = Modifier.fillMaxSize()) {
-      AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-          buildPortalWebView(
-            context = ctx,
-            config = currentConfig,
-            onProgressChanged = { progress = it },
-            onCanGoBackChanged = { canGoBack = it },
-            onPageMeta = { title, host -> currentOnMeta(title, host) },
-            onPageError = { msg -> pageError = msg },
-            onClearError = { pageError = null },
-            onRequestCamera = { req ->
-              if (!currentConfig.cameraEnabled) {
-                req.deny()
-              } else if (hasPermission(ctx, Manifest.permission.CAMERA)) {
-                req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
-              } else {
+      key(webViewGeneration) {
+        AndroidView(
+          modifier = Modifier.fillMaxSize(),
+          factory = { ctx ->
+            lastAppliedConfig = currentConfig
+            buildPortalWebView(
+              context = ctx,
+              config = currentConfig,
+              onProgressChanged = { progress = it },
+              onCanGoBackChanged = { canGoBack = it },
+              onPageMeta = { title, host -> currentOnMeta(title, host) },
+              onUrlVisited = { url -> lastLoadedUrl = url },
+              onPageError = { msg -> pageError = msg },
+              onClearError = { pageError = null },
+              onRendererGone = { deadView ->
+                runCatching {
+                  (deadView.parent as? ViewGroup)?.removeView(deadView)
+                  deadView.stopLoading()
+                  deadView.webChromeClient = null
+                  deadView.removeAllViews()
+                  deadView.destroy()
+                }
+                if (webViewRef === deadView) {
+                  webViewRef = null
+                }
                 pendingPermissionRequest?.deny()
-                pendingPermissionRequest = req
-                runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-              }
-            },
-            onRequestLocation = { origin, cb ->
-              if (!currentConfig.gpsEnabled) {
-                cb.invoke(origin, false, false)
-              } else if (
-                hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ||
-                  hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
-              ) {
-                cb.invoke(origin, true, false)
-              } else {
+                pendingPermissionRequest = null
                 pendingGeoCallback?.invoke(pendingGeoOrigin.orEmpty(), false, false)
-                pendingGeoOrigin = origin
-                pendingGeoCallback = cb
-                runtimePermissionLauncher.launch(
-                  arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                pendingGeoCallback = null
+                pendingGeoOrigin = null
+                if (crashRecoveryCount < 3) {
+                  crashRecoveryCount += 1
+                  webViewGeneration += 1
+                } else {
+                  pageError = "Layanan tampilan web berhenti tak terduga. Ketuk Muat Ulang untuk memulihkan."
+                }
+              },
+              onRequestCamera = { req ->
+                if (!currentConfig.cameraEnabled) {
+                  req.deny()
+                } else if (hasPermission(ctx, Manifest.permission.CAMERA)) {
+                  req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                } else {
+                  pendingPermissionRequest?.deny()
+                  pendingPermissionRequest = req
+                  runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                }
+              },
+              onRequestLocation = { origin, cb ->
+                if (!currentConfig.gpsEnabled) {
+                  cb.invoke(origin, false, false)
+                } else if (
+                  hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ||
+                    hasPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
+                ) {
+                  cb.invoke(origin, true, false)
+                } else {
+                  pendingGeoCallback?.invoke(pendingGeoOrigin.orEmpty(), false, false)
+                  pendingGeoOrigin = origin
+                  pendingGeoCallback = cb
+                  runtimePermissionLauncher.launch(
+                    arrayOf(
+                      Manifest.permission.ACCESS_FINE_LOCATION,
+                      Manifest.permission.ACCESS_COARSE_LOCATION,
+                    )
                   )
-                )
-              }
-            },
-            onShowFileChooser = { cb ->
-              pendingFileCallback?.onReceiveValue(null)
-              pendingFileCallback = cb
-              if (hasPermission(ctx, Manifest.permission.CAMERA)) {
-                launchCameraCapture()
-              } else {
-                waitingCameraPermissionForCapture = true
-                runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-              }
-            },
-          ).also { webViewRef = it }
-        },
-        update = { wv ->
-          configurePortalSettings(wv, config)
-        },
-      )
+                }
+              },
+              onShowFileChooser = { cb ->
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = cb
+                if (hasPermission(ctx, Manifest.permission.CAMERA)) {
+                  launchCameraCapture()
+                } else {
+                  waitingCameraPermissionForCapture = true
+                  runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                }
+              },
+            ).also { webViewRef = it }
+          },
+          update = { wv ->
+            if (lastAppliedConfig != config) {
+              lastAppliedConfig = config
+              configurePortalSettings(wv, config)
+            }
+          },
+        )
+      }
 
       LaunchedEffect(webViewRef, state.activeUrl, state.isDiagnosticMode, state.reloadNonce) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -309,11 +366,13 @@ fun PortalWebViewScreen(
             null,
           )
         } else {
-          wv.loadUrl(state.activeUrl)
+          val urlToLoad = lastLoadedUrl?.takeIf { webViewGeneration > 0 && it.startsWith("https://") }
+            ?: state.activeUrl
+          wv.loadUrl(urlToLoad)
         }
       }
 
-      DisposableEffect(Unit) {
+      DisposableEffect(webViewGeneration) {
         onDispose {
           pendingPermissionRequest?.deny()
           pendingPermissionRequest = null
@@ -322,9 +381,13 @@ fun PortalWebViewScreen(
           pendingGeoOrigin = null
           pendingFileCallback?.onReceiveValue(null)
           pendingFileCallback = null
-          webViewRef?.apply {
-            stopLoading()
-            destroy()
+          webViewRef?.let { wv ->
+            runCatching {
+              wv.stopLoading()
+              wv.webChromeClient = null
+              wv.removeAllViews()
+              wv.destroy()
+            }
           }
           webViewRef = null
         }
@@ -348,43 +411,26 @@ fun PortalWebViewScreen(
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-              text = "Koneksi ke Website Terputus",
-              style = MaterialTheme.typography.titleLarge,
+              text = "Silahkan periksa koneksi internet anda",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
               textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              text = pageError.orEmpty(),
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              Button(
-                onClick = {
-                  pageError = null
-                  onReload()
-                },
-                modifier = Modifier.height(48.dp).testTag("portal_retry_button"),
-                shape = RoundedCornerShape(12.dp),
-              ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Muat Ulang")
-              }
-              OutlinedButton(
-                onClick = {
-                  pageError = null
-                  onOpenHomeSite()
-                },
-                modifier = Modifier.height(48.dp).testTag("portal_error_home_button"),
-                shape = RoundedCornerShape(12.dp),
-              ) {
-                Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Beranda")
-              }
+            Spacer(modifier = Modifier.height(22.dp))
+            Button(
+              onClick = {
+                context.findActivity()?.finishAffinity()
+              },
+              modifier = Modifier.height(48.dp).testTag("portal_exit_button"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Keluar")
             }
           }
         }
@@ -400,8 +446,10 @@ private fun buildPortalWebView(
   onProgressChanged: (Int) -> Unit,
   onCanGoBackChanged: (Boolean) -> Unit,
   onPageMeta: (String?, String?) -> Unit,
+  onUrlVisited: (String) -> Unit,
   onPageError: (String) -> Unit,
   onClearError: () -> Unit,
+  onRendererGone: (WebView) -> Unit,
   onRequestCamera: (PermissionRequest) -> Unit,
   onRequestLocation: (String, GeolocationPermissions.Callback) -> Unit,
   onShowFileChooser: (ValueCallback<Array<Uri>>) -> Unit,
@@ -416,6 +464,10 @@ private fun buildPortalWebView(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+    }
 
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -441,6 +493,9 @@ private fun buildPortalWebView(
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
           super.onPageStarted(view, url, favicon)
           onClearError()
+          if (!url.isNullOrBlank() && url.startsWith("https://")) {
+            onUrlVisited(url)
+          }
           onCanGoBackChanged(view?.canGoBack() == true)
           val host = runCatching { Uri.parse(url).host }.getOrNull()
           onPageMeta(view?.title, host)
@@ -448,6 +503,9 @@ private fun buildPortalWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
           super.onPageFinished(view, url)
+          if (!url.isNullOrBlank() && url.startsWith("https://")) {
+            onUrlVisited(url)
+          }
           onCanGoBackChanged(view?.canGoBack() == true)
           val host = runCatching { Uri.parse(url).host }.getOrNull()
           onPageMeta(view?.title, host)
@@ -465,6 +523,16 @@ private fun buildPortalWebView(
                 ?: "Pastikan koneksi internet aktif dan coba muat ulang."
             )
           }
+        }
+
+        override fun onRenderProcessGone(
+          view: WebView?,
+          detail: RenderProcessGoneDetail?,
+        ): Boolean {
+          if (view != null) {
+            onRendererGone(view)
+          }
+          return true
         }
       }
 
@@ -555,3 +623,10 @@ fun hasPermission(context: Context, permission: String): Boolean {
   return androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
     android.content.pm.PackageManager.PERMISSION_GRANTED
 }
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
