@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,7 +120,6 @@ fun PortalWebViewScreen(
   var progress by remember { mutableIntStateOf(0) }
   var canGoBack by remember { mutableStateOf(false) }
   var pageError by remember { mutableStateOf<String?>(null) }
-  var showSettingsSheet by remember { mutableStateOf(false) }
 
   // Pending WebView permission callbacks
   var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -223,171 +223,31 @@ fun PortalWebViewScreen(
     }
   }
 
-  Column(modifier = modifier.fillMaxSize()) {
-    // Sleek minimal native app bar
-    Surface(
-      color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 1.dp,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          if (canGoBack || state.isDiagnosticMode) {
-            IconButton(
-              onClick = {
-                val wv = webViewRef
-                if (wv != null && wv.canGoBack()) {
-                  wv.goBack()
-                } else if (state.isDiagnosticMode) {
-                  onOpenHomeSite()
-                }
-              },
-              modifier = Modifier.testTag("portal_back_button"),
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.cd_back),
-                modifier = Modifier.size(22.dp),
-              )
-            }
-          } else {
-            Spacer(modifier = Modifier.width(12.dp))
+  var didPromptOnLaunch by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(Unit) {
+    if (!didPromptOnLaunch) {
+      didPromptOnLaunch = true
+      val missing =
+        buildList {
+          if (!hasPermission(context, Manifest.permission.CAMERA)) {
+            add(Manifest.permission.CAMERA)
           }
-
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = state.pageTitle,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(12.dp),
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = state.currentHost,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
+          if (!hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
           }
-
-          IconButton(
-            onClick = {
-              pageError = null
-              if (state.isDiagnosticMode) onReload() else webViewRef?.reload()
-            },
-            modifier = Modifier.testTag("portal_reload_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Refresh,
-              contentDescription = stringResource(R.string.cd_reload),
-              modifier = Modifier.size(21.dp),
-            )
-          }
-
-          IconButton(
-            onClick = { showSettingsSheet = true },
-            modifier = Modifier.testTag("portal_settings_button"),
-          ) {
-            Box {
-              Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = stringResource(R.string.cd_open_settings),
-                modifier = Modifier.size(21.dp),
-              )
-              if (!permissions.allReady) {
-                Box(
-                  modifier =
-                    Modifier.size(8.dp)
-                      .align(Alignment.TopEnd)
-                      .offset(x = 2.dp, y = (-2).dp)
-                      .clip(CircleShape)
-                      .background(MaterialTheme.colorScheme.tertiary)
-                )
-              }
-            }
+          if (!hasPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
           }
         }
-
-        if (progress in 1..99) {
-          LinearProgressIndicator(
-            progress = { progress / 100f },
-            modifier = Modifier.fillMaxWidth().height(3.dp),
-            color = MaterialTheme.colorScheme.primary,
-          )
-        }
+      if (missing.isNotEmpty()) {
+        runtimePermissionLauncher.launch(missing.toTypedArray())
       }
     }
+  }
 
-    // Discreet, dismissible permission banner until Camera & GPS are granted
-    AnimatedVisibility(visible = !permissions.allReady && !state.permissionBannerDismissed) {
-      Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Shield,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = "Aktifkan izin Kamera & GPS agar semua fitur web berjalan.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.weight(1f),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          FilledTonalButton(
-            onClick = {
-              runtimePermissionLauncher.launch(
-                arrayOf(
-                  Manifest.permission.CAMERA,
-                  Manifest.permission.ACCESS_FINE_LOCATION,
-                  Manifest.permission.ACCESS_COARSE_LOCATION,
-                )
-              )
-            },
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.height(48.dp).testTag("banner_grant_permissions"),
-          ) {
-            Text("Izinkan", style = MaterialTheme.typography.labelMedium)
-          }
-          IconButton(
-            onClick = onDismissBanner,
-            modifier = Modifier.testTag("banner_dismiss_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = "Tutup",
-              tint = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(16.dp),
-            )
-          }
-        }
-      }
-    }
-
-    // Main WebView canvas
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+  Box(modifier = modifier.fillMaxSize()) {
+    // Full-screen WebView canvas
+    Box(modifier = Modifier.fillMaxSize()) {
       AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
@@ -535,6 +395,14 @@ fun PortalWebViewScreen(
         }
       }
     }
+
+    if (progress in 1..99) {
+      LinearProgressIndicator(
+        progress = { progress / 100f },
+        modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
   }
 
   if (showFileChooserSheet) {
@@ -600,31 +468,6 @@ fun PortalWebViewScreen(
         )
       }
     }
-  }
-
-  if (showSettingsSheet) {
-    PortalSettingsSheet(
-      config = config,
-      permissions = permissions,
-      isDiagnosticMode = state.isDiagnosticMode,
-      onDismiss = { showSettingsSheet = false },
-      onRequestPermissions = {
-        runtimePermissionLauncher.launch(
-          arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-          )
-        )
-      },
-      onOpenHomeSite = onOpenHomeSite,
-      onOpenDiagnostic = onOpenDiagnostic,
-      onClearCache = onClearCache,
-      onToggleCamera = onToggleCamera,
-      onToggleGps = onToggleGps,
-      onToggleDesktopUa = onToggleDesktopUa,
-      onToggleZoomControls = onToggleZoomControls,
-    )
   }
 }
 
