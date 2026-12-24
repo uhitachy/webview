@@ -155,7 +155,7 @@ fun PortalWebViewScreen(
   val density = LocalDensity.current
   val triggerPullPx = with(density) { 88.dp.toPx() }
   val maxPullPx = with(density) { 132.dp.toPx() }
-  val touchSlopPx = with(density) { 16.dp.toPx() }
+  val touchSlopPx = with(density) { 20.dp.toPx() }
   var isNetworkOnline by remember { mutableStateOf(NetworkMonitor.isOnline(context)) }
   var offlineBannerDismissed by remember { mutableStateOf(false) }
   var offlineBannerTriggerCount by remember { mutableIntStateOf(0) }
@@ -664,6 +664,7 @@ private fun buildPortalWebView(
         override fun onPageFinished(view: WebView?, url: String?) {
           super.onPageFinished(view, url)
           onPageFinished()
+          (view as? PullToRefreshWebView)?.installScrollTracker()
           if (!url.isNullOrBlank() && url.startsWith("https://")) {
             onUrlVisited(url)
           }
@@ -803,9 +804,42 @@ private class PullToRefreshWebView(
 ) : WebView(context) {
   private var startX = 0f
   private var startY = 0f
+  private var pullOriginY = 0f
   private var canStartPull = false
   private var isPulling = false
   private var currentPullPx = 0f
+  private var touchToken = 0
+  private var domCheckResolved = false
+  private var domAtTop = false
+
+  init {
+    overScrollMode = OVER_SCROLL_NEVER
+  }
+
+  fun installScrollTracker() {
+    evaluateJavascript(
+      """
+        (function() {
+          if (window.__siPuprScrollInstalled) return;
+          window.__siPuprScrollInstalled = true;
+          window.__siPuprLastScrollTime = 0;
+          window.addEventListener('scroll', function() {
+            window.__siPuprLastScrollTime = Date.now();
+          }, { capture: true, passive: true });
+        })();
+      """.trimIndent(),
+      null,
+    )
+  }
+
+  override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+    super.onScrollChanged(l, t, oldl, oldt)
+    if (!isPulling && (t > 1 || t != oldt)) {
+      canStartPull = false
+      domAtTop = false
+      domCheckResolved = true
+    }
+  }
 
   @SuppressLint("ClickableViewAccessibility")
   override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -815,7 +849,10 @@ private class PullToRefreshWebView(
         currentPullPx = 0f
         onPullOffsetChanged(0f)
       }
+      touchToken += 1
       canStartPull = false
+      domCheckResolved = false
+      domAtTop = false
       return super.onTouchEvent(event)
     }
 
@@ -823,9 +860,28 @@ private class PullToRefreshWebView(
       MotionEvent.ACTION_DOWN -> {
         startX = event.rawX
         startY = event.rawY
-        canStartPull = !canScrollVertically(-1) && !isRefreshingProvider()
+        pullOriginY = event.rawY
         isPulling = false
         currentPullPx = 0f
+        touchToken += 1
+        domCheckResolved = false
+        domAtTop = false
+        canStartPull = scrollY <= 1 && !canScrollVertically(-1) && !isRefreshingProvider()
+        if (canStartPull) {
+          val myToken = touchToken
+          val d = resources.displayMetrics.density.coerceAtLeast(1f)
+          val cssX = (event.x / d).toInt()
+          val cssY = (event.y / d).toInt()
+          evaluateJavascript(buildIsAtTopScript(cssX, cssY)) { result ->
+            if (myToken == touchToken) {
+              domCheckResolved = true
+              domAtTop = result == "true"
+              if (!domAtTop) {
+                canStartPull = false
+              }
+            }
+          }
+        }
       }
       MotionEvent.ACTION_MOVE -> {
         if (canStartPull) {
@@ -834,8 +890,16 @@ private class PullToRefreshWebView(
           if (!isPulling) {
             if (dy < -touchSlopPx || (abs(dx) > touchSlopPx && abs(dx) * 1.1f > abs(dy))) {
               canStartPull = false
-            } else if (dy > touchSlopPx && dy > abs(dx) * 1.4f && !canScrollVertically(-1)) {
+            } else if (
+              domCheckResolved &&
+                domAtTop &&
+                dy > touchSlopPx &&
+                dy > abs(dx) * 1.6f &&
+                scrollY <= 1 &&
+                !canScrollVertically(-1)
+            ) {
               isPulling = true
+              pullOriginY = event.rawY
               val cancelEvent = MotionEvent.obtain(event).apply {
                 action = MotionEvent.ACTION_CANCEL
               }
@@ -844,7 +908,7 @@ private class PullToRefreshWebView(
             }
           }
           if (isPulling) {
-            currentPullPx = ((dy - touchSlopPx).coerceAtLeast(0f) * 0.5f).coerceAtMost(maxPullPx)
+            currentPullPx = ((event.rawY - pullOriginY).coerceAtLeast(0f) * 0.5f).coerceAtMost(maxPullPx)
             onPullOffsetChanged(currentPullPx)
             return true
           }
@@ -852,21 +916,79 @@ private class PullToRefreshWebView(
       }
       MotionEvent.ACTION_UP,
       MotionEvent.ACTION_CANCEL -> {
+        touchToken += 1
         if (isPulling) {
           val shouldRefresh = event.actionMasked == MotionEvent.ACTION_UP && currentPullPx >= triggerPullPx
+          val d = resources.displayMetrics.density.coerceAtLeast(1f)
+          val cssX = (event.x / d).toInt()
+          val cssY = (event.y / d).toInt()
           isPulling = false
           canStartPull = false
+          domCheckResolved = false
+          domAtTop = false
           currentPullPx = 0f
           onPullOffsetChanged(0f)
-          if (shouldRefresh) {
-            onRefreshTriggered()
+          if (shouldRefresh && scrollY <= 1 && !canScrollVertically(-1)) {
+            evaluateJavascript(buildIsAtTopScript(cssX, cssY)) { result ->
+              if (result == "true") {
+                onRefreshTriggered()
+              }
+            }
           }
           return true
         }
         canStartPull = false
+        domCheckResolved = false
+        domAtTop = false
       }
     }
 
     return super.onTouchEvent(event)
+  }
+
+  private fun buildIsAtTopScript(cssX: Int, cssY: Int): String {
+    return """
+      (function() {
+        try {
+          if (Date.now() - (window.__siPuprLastScrollTime || 0) < 250) return false;
+          if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
+          var se = document.scrollingElement;
+          if (se && se.scrollTop > 1) return false;
+          if (document.documentElement) {
+            if (document.documentElement.scrollTop > 1) return false;
+            if (document.documentElement.getBoundingClientRect().top < -1.5) return false;
+          }
+          if (document.body) {
+            if (document.body.scrollTop > 1) return false;
+            if (document.body.getBoundingClientRect().top < -1.5) return false;
+          }
+          var el = document.elementFromPoint($cssX, $cssY);
+          if (el && el.closest && el.closest('.leaflet-container')) return false;
+          while (el) {
+            if (el.scrollTop > 1) return false;
+            el = el.parentElement;
+          }
+          var all = document.getElementsByTagName('*');
+          for (var i = 0; i < all.length; i++) {
+            var node = all[i];
+            if (node.scrollTop > 1 && node.scrollHeight > node.clientHeight + 2 && node.clientHeight > 60) {
+              return false;
+            }
+          }
+          var frames = document.getElementsByTagName('iframe');
+          for (var j = 0; j < frames.length; j++) {
+            try {
+              var fw = frames[j].contentWindow;
+              var fd = frames[j].contentDocument;
+              if (fw && (fw.scrollY || fw.pageYOffset || 0) > 1) return false;
+              if (fd && fd.scrollingElement && fd.scrollingElement.scrollTop > 1) return false;
+            } catch (ignored) {}
+          }
+          return true;
+        } catch (e) {
+          return false;
+        }
+      })();
+    """.trimIndent()
   }
 }

@@ -3,5 +3,7 @@
     <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@color/splash_navy</item>
         <item name="android:windowSplashScreenBackground">@color/splash_navy</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_navy</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_pupr</item>
     </style>
 </resources>
