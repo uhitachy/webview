@@ -24,6 +24,26 @@
         android:name="android.hardware.location.gps"
         android:required="false" />
 
+    <!-- Daftar terarah aplikasi lokasi tiruan untuk pemeriksaan keamanan perangkat -->
+    <queries>
+        <package android:name="com.lexa.fakegps" />
+        <package android:name="com.incorporateapps.fakegps.fre" />
+        <package android:name="com.incorporateapps.fakegps" />
+        <package android:name="com.blogspot.newapphorizons.fakegps" />
+        <package android:name="com.rosteam.gpsemulator" />
+        <package android:name="com.gsmartstudio.fakegps" />
+        <package android:name="com.just4fun.fakegps" />
+        <package android:name="ru.gavrikov.mocklocations" />
+        <package android:name="com.fly.gps" />
+        <package android:name="com.fakegps.mock" />
+        <package android:name="com.lkr.fakelocation" />
+        <package android:name="com.hopefactory2021.fakegpslocation" />
+        <package android:name="org.hola.gpslocation" />
+        <package android:name="com.pe.fakegps" />
+        <package android:name="com.fakegps.location.joystick" />
+        <package android:name="com.theappninjas.fakegpsjoystick" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
