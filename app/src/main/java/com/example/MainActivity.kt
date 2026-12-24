@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +31,7 @@ import com.example.ui.WebApkViewModel
 import com.example.ui.components.PuprSplashOverlay
 import com.example.ui.screens.PortalWebViewScreen
 import com.example.ui.screens.hasPermission
+import com.example.ui.theme.SplashNavy
 import com.example.ui.theme.WebApkGuideTheme
 
 class MainActivity : ComponentActivity() {
@@ -53,6 +55,7 @@ private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
   val portalState by viewModel.portalState.collectAsStateWithLifecycle()
   val permissionSnapshot by viewModel.permissionSnapshot.collectAsStateWithLifecycle()
   var showSplash by rememberSaveable { mutableStateOf(true) }
+  var isOffline by rememberSaveable { mutableStateOf(false) }
 
   val refreshPermissions: () -> Unit = {
     viewModel.updatePermissionSnapshot(
@@ -79,6 +82,7 @@ private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
   Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
       modifier = Modifier.fillMaxSize(),
+      containerColor = if (isOffline) SplashNavy else MaterialTheme.colorScheme.background,
       contentWindowInsets = WindowInsets.safeDrawing,
     ) { innerPadding ->
       PortalWebViewScreen(
@@ -97,6 +101,7 @@ private fun SoppengTengahApp(viewModel: WebApkViewModel = viewModel()) {
         onToggleDesktopUa = viewModel::setDesktopUserAgent,
         onToggleZoomControls = viewModel::setZoomControlsEnabled,
         waitForSplash = showSplash,
+        onOfflineChanged = { offline -> isOffline = offline },
         modifier = Modifier.padding(innerPadding),
       )
     }

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -56,6 +57,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -68,11 +71,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,7 +87,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +98,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -100,8 +110,12 @@ import com.example.model.PermissionSnapshot
 import com.example.model.UrlValidator
 import com.example.model.WebApkConfig
 import com.example.ui.PortalUiState
+import com.example.ui.components.OfflineToastBanner
 import com.example.ui.components.PortalSettingsSheet
+import com.example.ui.theme.SplashNavy
+import com.example.ui.theme.SplashYellow
 import com.example.util.DiagnosticHtml
+import com.example.util.NetworkMonitor
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,6 +136,7 @@ fun PortalWebViewScreen(
   onToggleDesktopUa: (Boolean) -> Unit,
   onToggleZoomControls: (Boolean) -> Unit,
   waitForSplash: Boolean = false,
+  onOfflineChanged: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -136,6 +151,17 @@ fun PortalWebViewScreen(
   var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
   var lastAppliedConfig by remember { mutableStateOf<WebApkConfig?>(null) }
 
+  // Network & pull-to-refresh state
+  val density = LocalDensity.current
+  val triggerPullPx = with(density) { 88.dp.toPx() }
+  val maxPullPx = with(density) { 132.dp.toPx() }
+  val touchSlopPx = with(density) { 16.dp.toPx() }
+  var isNetworkOnline by remember { mutableStateOf(NetworkMonitor.isOnline(context)) }
+  var offlineBannerDismissed by remember { mutableStateOf(false) }
+  var offlineBannerTriggerCount by remember { mutableIntStateOf(0) }
+  var isRefreshing by remember { mutableStateOf(false) }
+  var pullOffsetPx by remember { mutableFloatStateOf(0f) }
+
   // Pending WebView permission callbacks
   var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
   var pendingGeoOrigin by remember { mutableStateOf<String?>(null) }
@@ -146,6 +172,56 @@ fun PortalWebViewScreen(
 
   val currentConfig by rememberUpdatedState(config)
   val currentOnMeta by rememberUpdatedState(onPageMetaChanged)
+  val currentIsRefreshing by rememberUpdatedState(isRefreshing)
+
+  val performRefresh: () -> Unit = {
+    val onlineNow = NetworkMonitor.isOnline(context)
+    isNetworkOnline = onlineNow
+    if (!onlineNow) {
+      isRefreshing = false
+      pullOffsetPx = 0f
+      offlineBannerDismissed = false
+      offlineBannerTriggerCount += 1
+    } else {
+      isRefreshing = true
+      pageError = null
+      val wv = webViewRef
+      if (wv != null) {
+        wv.reload()
+      } else {
+        webViewGeneration += 1
+      }
+    }
+  }
+  val currentPerformRefresh by rememberUpdatedState(performRefresh)
+  val showOfflineBanner =
+    !waitForSplash && pageError == null && !isNetworkOnline && !offlineBannerDismissed
+
+  LaunchedEffect(context) {
+    var wasOnline = isNetworkOnline
+    NetworkMonitor.observeOnlineStatus(context).collect { online ->
+      if (!online && wasOnline) {
+        offlineBannerDismissed = false
+        offlineBannerTriggerCount += 1
+      }
+      isNetworkOnline = online
+      wasOnline = online
+    }
+  }
+
+  LaunchedEffect(showOfflineBanner, offlineBannerTriggerCount) {
+    if (showOfflineBanner) {
+      delay(2_000L)
+      offlineBannerDismissed = true
+    }
+  }
+
+  LaunchedEffect(isRefreshing) {
+    if (isRefreshing) {
+      delay(6_000L)
+      isRefreshing = false
+    }
+  }
 
   val deliverFileResult: (Array<Uri>?) -> Unit = { uris ->
     pendingFileCallback?.onReceiveValue(uris)
@@ -277,8 +353,18 @@ fun PortalWebViewScreen(
               onCanGoBackChanged = { canGoBack = it },
               onPageMeta = { title, host -> currentOnMeta(title, host) },
               onUrlVisited = { url -> lastLoadedUrl = url },
-              onPageError = { msg -> pageError = msg },
+              onPageFinished = { isRefreshing = false },
+              onPageError = { msg ->
+                isRefreshing = false
+                pageError = msg
+              },
               onClearError = { pageError = null },
+              touchSlopPx = touchSlopPx,
+              triggerPullPx = triggerPullPx,
+              maxPullPx = maxPullPx,
+              isRefreshingProvider = { currentIsRefreshing },
+              onPullOffsetChanged = { pullOffsetPx = it },
+              onRefreshTriggered = { currentPerformRefresh() },
               onRendererGone = { deadView ->
                 runCatching {
                   (deadView.parent as? ViewGroup)?.removeView(deadView)
@@ -393,10 +479,14 @@ fun PortalWebViewScreen(
         }
       }
 
+      LaunchedEffect(pageError) {
+        onOfflineChanged(pageError != null)
+      }
+
       if (pageError != null) {
         Surface(
           modifier = Modifier.fillMaxSize(),
-          color = MaterialTheme.colorScheme.background,
+          color = SplashNavy,
         ) {
           Column(
             modifier = Modifier.fillMaxSize().padding(28.dp),
@@ -406,14 +496,14 @@ fun PortalWebViewScreen(
             Icon(
               imageVector = Icons.Rounded.CloudOff,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = Color.White.copy(alpha = 0.92f),
               modifier = Modifier.size(56.dp),
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
               text = "Silahkan periksa koneksi internet anda",
               style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onSurface,
+              color = Color.White,
               textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(22.dp))
@@ -421,6 +511,11 @@ fun PortalWebViewScreen(
               onClick = {
                 context.findActivity()?.finishAffinity()
               },
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = SplashYellow,
+                  contentColor = SplashNavy,
+                ),
               modifier = Modifier.height(48.dp).testTag("portal_exit_button"),
               shape = RoundedCornerShape(12.dp),
             ) {
@@ -435,6 +530,56 @@ fun PortalWebViewScreen(
           }
         }
       }
+
+      // Floating circular pull-to-refresh indicator (appears only when pulling or refreshing)
+      val showPullIndicator = pageError == null && (isRefreshing || pullOffsetPx > 2f)
+      val targetIndicatorY =
+        if (isRefreshing) {
+          with(density) { 24.dp.toPx() }
+        } else {
+          (pullOffsetPx - with(density) { 44.dp.toPx() }).coerceAtLeast(-with(density) { 52.dp.toPx() })
+        }
+      val animatedIndicatorY by animateFloatAsState(
+        targetValue = if (showPullIndicator) targetIndicatorY else -with(density) { 64.dp.toPx() },
+        label = "pull_indicator_y",
+      )
+      if (showPullIndicator) {
+        Surface(
+          shape = CircleShape,
+          shadowElevation = 6.dp,
+          color = Color.White,
+          modifier =
+            Modifier.align(Alignment.TopCenter)
+              .graphicsLayer { translationY = animatedIndicatorY }
+              .size(44.dp)
+              .testTag("pull_to_refresh_indicator"),
+        ) {
+          Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (isRefreshing) {
+              CircularProgressIndicator(
+                color = SplashNavy,
+                strokeWidth = 2.6.dp,
+                modifier = Modifier.size(22.dp),
+              )
+            } else {
+              CircularProgressIndicator(
+                progress = { (pullOffsetPx / triggerPullPx).coerceIn(0f, 1f) },
+                color = SplashNavy,
+                trackColor = SplashNavy.copy(alpha = 0.14f),
+                strokeWidth = 2.6.dp,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+          }
+        }
+      }
+
+      // Floating offline notification banner inside the app (auto-hides after 2s)
+      OfflineToastBanner(
+        visible = showOfflineBanner,
+        onDismiss = { offlineBannerDismissed = true },
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+      )
     }
   }
 }
@@ -447,8 +592,15 @@ private fun buildPortalWebView(
   onCanGoBackChanged: (Boolean) -> Unit,
   onPageMeta: (String?, String?) -> Unit,
   onUrlVisited: (String) -> Unit,
+  onPageFinished: () -> Unit,
   onPageError: (String) -> Unit,
   onClearError: () -> Unit,
+  touchSlopPx: Float,
+  triggerPullPx: Float,
+  maxPullPx: Float,
+  isRefreshingProvider: () -> Boolean,
+  onPullOffsetChanged: (Float) -> Unit,
+  onRefreshTriggered: () -> Unit,
   onRendererGone: (WebView) -> Unit,
   onRequestCamera: (PermissionRequest) -> Unit,
   onRequestLocation: (String, GeolocationPermissions.Callback) -> Unit,
@@ -458,7 +610,15 @@ private fun buildPortalWebView(
     WebView.setWebContentsDebuggingEnabled(true)
   }
 
-  return WebView(context).apply {
+  return PullToRefreshWebView(
+    context = context,
+    touchSlopPx = touchSlopPx,
+    triggerPullPx = triggerPullPx,
+    maxPullPx = maxPullPx,
+    isRefreshingProvider = isRefreshingProvider,
+    onPullOffsetChanged = onPullOffsetChanged,
+    onRefreshTriggered = onRefreshTriggered,
+  ).apply {
     layoutParams =
       ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -503,6 +663,7 @@ private fun buildPortalWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
           super.onPageFinished(view, url)
+          onPageFinished()
           if (!url.isNullOrBlank() && url.startsWith("https://")) {
             onUrlVisited(url)
           }
@@ -630,3 +791,82 @@ private tailrec fun Context.findActivity(): Activity? =
     is ContextWrapper -> baseContext.findActivity()
     else -> null
   }
+
+private class PullToRefreshWebView(
+  context: Context,
+  private val touchSlopPx: Float,
+  private val triggerPullPx: Float,
+  private val maxPullPx: Float,
+  private val isRefreshingProvider: () -> Boolean,
+  private val onPullOffsetChanged: (Float) -> Unit,
+  private val onRefreshTriggered: () -> Unit,
+) : WebView(context) {
+  private var startX = 0f
+  private var startY = 0f
+  private var canStartPull = false
+  private var isPulling = false
+  private var currentPullPx = 0f
+
+  @SuppressLint("ClickableViewAccessibility")
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+      if (isPulling) {
+        isPulling = false
+        currentPullPx = 0f
+        onPullOffsetChanged(0f)
+      }
+      canStartPull = false
+      return super.onTouchEvent(event)
+    }
+
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        startX = event.rawX
+        startY = event.rawY
+        canStartPull = !canScrollVertically(-1) && !isRefreshingProvider()
+        isPulling = false
+        currentPullPx = 0f
+      }
+      MotionEvent.ACTION_MOVE -> {
+        if (canStartPull) {
+          val dx = event.rawX - startX
+          val dy = event.rawY - startY
+          if (!isPulling) {
+            if (dy < -touchSlopPx || (abs(dx) > touchSlopPx && abs(dx) * 1.1f > abs(dy))) {
+              canStartPull = false
+            } else if (dy > touchSlopPx && dy > abs(dx) * 1.4f && !canScrollVertically(-1)) {
+              isPulling = true
+              val cancelEvent = MotionEvent.obtain(event).apply {
+                action = MotionEvent.ACTION_CANCEL
+              }
+              super.onTouchEvent(cancelEvent)
+              cancelEvent.recycle()
+            }
+          }
+          if (isPulling) {
+            currentPullPx = ((dy - touchSlopPx).coerceAtLeast(0f) * 0.5f).coerceAtMost(maxPullPx)
+            onPullOffsetChanged(currentPullPx)
+            return true
+          }
+        }
+      }
+      MotionEvent.ACTION_UP,
+      MotionEvent.ACTION_CANCEL -> {
+        if (isPulling) {
+          val shouldRefresh = event.actionMasked == MotionEvent.ACTION_UP && currentPullPx >= triggerPullPx
+          isPulling = false
+          canStartPull = false
+          currentPullPx = 0f
+          onPullOffsetChanged(0f)
+          if (shouldRefresh) {
+            onRefreshTriggered()
+          }
+          return true
+        }
+        canStartPull = false
+      }
+    }
+
+    return super.onTouchEvent(event)
+  }
+}
