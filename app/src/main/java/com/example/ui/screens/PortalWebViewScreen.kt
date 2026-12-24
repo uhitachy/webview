@@ -156,6 +156,7 @@ fun PortalWebViewScreen(
   val triggerPullPx = with(density) { 88.dp.toPx() }
   val maxPullPx = with(density) { 132.dp.toPx() }
   val touchSlopPx = with(density) { 20.dp.toPx() }
+  val topEdgeZonePx = with(density) { 120.dp.toPx() }
   var isNetworkOnline by remember { mutableStateOf(NetworkMonitor.isOnline(context)) }
   var offlineBannerDismissed by remember { mutableStateOf(false) }
   var offlineBannerTriggerCount by remember { mutableIntStateOf(0) }
@@ -360,6 +361,7 @@ fun PortalWebViewScreen(
               },
               onClearError = { pageError = null },
               touchSlopPx = touchSlopPx,
+              topEdgeZonePx = topEdgeZonePx,
               triggerPullPx = triggerPullPx,
               maxPullPx = maxPullPx,
               isRefreshingProvider = { currentIsRefreshing },
@@ -596,6 +598,7 @@ private fun buildPortalWebView(
   onPageError: (String) -> Unit,
   onClearError: () -> Unit,
   touchSlopPx: Float,
+  topEdgeZonePx: Float,
   triggerPullPx: Float,
   maxPullPx: Float,
   isRefreshingProvider: () -> Boolean,
@@ -613,6 +616,7 @@ private fun buildPortalWebView(
   return PullToRefreshWebView(
     context = context,
     touchSlopPx = touchSlopPx,
+    topEdgeZonePx = topEdgeZonePx,
     triggerPullPx = triggerPullPx,
     maxPullPx = maxPullPx,
     isRefreshingProvider = isRefreshingProvider,
@@ -796,6 +800,7 @@ private tailrec fun Context.findActivity(): Activity? =
 private class PullToRefreshWebView(
   context: Context,
   private val touchSlopPx: Float,
+  private val topEdgeZonePx: Float,
   private val triggerPullPx: Float,
   private val maxPullPx: Float,
   private val isRefreshingProvider: () -> Boolean,
@@ -866,7 +871,9 @@ private class PullToRefreshWebView(
         touchToken += 1
         domCheckResolved = false
         domAtTop = false
-        canStartPull = scrollY <= 1 && !canScrollVertically(-1) && !isRefreshingProvider()
+        val startedInTopZone = event.y <= topEdgeZonePx
+        canStartPull =
+          startedInTopZone && scrollY <= 1 && !canScrollVertically(-1) && !isRefreshingProvider()
         if (canStartPull) {
           val myToken = touchToken
           val d = resources.displayMetrics.density.coerceAtLeast(1f)
